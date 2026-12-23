@@ -6,6 +6,10 @@
  * -> Tokens.
  */
 
+const { escolher } = require("./sessoes");
+
+const LIMITE = 1000;
+
 
 function dataSGP(valor) {
 
@@ -84,7 +88,8 @@ async function consultarSGP(
     s,
     ipPrivado,
     momento,
-    inicio
+    inicio,
+    alocacao
 ) {
 
     /*
@@ -93,14 +98,14 @@ async function consultarSGP(
      * IP aberta no horário do ofício.
      *
      * shortcut: sem filtro de data na API (só pelo IP, até
-     * 1000 serviços); a janela é aplicada aqui. Se o SGP
-     * truncar o histórico, usar data_trafego_ini/fim.
+     * LIMITE serviços). Se o SGP truncar o histórico, usar
+     * data_trafego_ini/fim.
      */
 
     var json =
         await post(s, "/ws/radius/radacct/list/all/", {
             framedipaddress: ipPrivado,
-            limit: "1000"
+            limit: String(LIMITE)
         });
 
     if (!Array.isArray(json.result)) {
@@ -115,39 +120,36 @@ async function consultarSGP(
             sessoes.push({
                 servico: servico,
                 r: r,
+                login: r.username || servico.pppoe_login || "",
                 inicio: dataSGP(r.acctstarttime),
                 fim: dataSGP(r.acctstoptime)
             });
         });
     });
 
-    var achada =
-        sessoes
-            .filter(function(x) {
-                return x.inicio && (!x.fim || x.fim >= inicio);
-            })
-            .sort(function(a, b) {
-                return b.inicio - a.inicio;
-            })
-            .find(function(x) {
-                return (
-                    x.inicio <= momento &&
-                    (!x.fim || x.fim >= momento)
-                );
-            });
+    var escolha = escolher(sessoes, momento, alocacao);
+    var achada = escolha.achada;
+    var avisos = escolha.avisos;
+
+    if (json.result.length >= LIMITE) {
+        avisos.push(
+            "O SGP devolveu o máximo de " + LIMITE + " serviços; pode faltar algum."
+        );
+    }
 
     if (!achada) {
         return {
             nome: s.nome,
             ipPrivado: ipPrivado,
             totalSessoes: sessoes.length,
+            avisos: avisos,
             sessao: null
         };
     }
 
     var sv = achada.servico;
     var r = achada.r;
-    var login = r.username || sv.pppoe_login || "";
+    var login = achada.login;
 
     /*
      * CPF, telefone e e-mail só vêm no cadastro.
@@ -202,6 +204,7 @@ async function consultarSGP(
         nome: s.nome,
         ipPrivado: ipPrivado,
         totalSessoes: sessoes.length,
+        avisos: avisos,
         sessao: {
             login: login,
             mac: r.callingstationid || "",
@@ -213,8 +216,8 @@ async function consultarSGP(
             cpfCnpj: c.cpfCnpj || "",
             plano: sv.plano || c.planointernet || "",
             statusServico: String(c.contratoStatusDisplay || "").trim(),
-            enderecoInstalacao: sv.endereco || enderecoCadastro || null,
-            enderecoCadastral: null,
+            enderecoInstalacao: sv.endereco || null,
+            enderecoCadastral: enderecoCadastro || null,
             telefones: semVazios(c.telefones),
             emails: semVazios(c.emails),
             contatoErro: contatoErro

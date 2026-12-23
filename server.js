@@ -2,6 +2,7 @@ const http = require("http");
 const crypto = require("crypto");
 
 const db = require("./db");
+const graylogAPI = require("./graylog");
 
 // Módulo de consulta de cada tipo de ERP (db.TIPOS).
 const MODULOS = {
@@ -582,7 +583,7 @@ function editar(tipo, id) {
 
     f.querySelectorAll(".segredo").forEach(function(i) {
         i.required = false;
-        i.placeholder = "vazio mantém o atual";
+        i.placeholder = "vazio mantém o atual (redigite se mudar a URL)";
     });
 
     document.getElementById("salvar-" + tipo).textContent = "Salvar alterações";
@@ -761,17 +762,71 @@ function semCliente(o) {
             "foi encontrada no período";
     }
 
+    if (!r.ativo) {
+        return "não localizado: o bloco de portas já tinha sido liberado " +
+            "no horário informado";
+    }
+
     if (!r.erp) {
         return "não consultado no ERP, Graylog sem ERP vinculado (IP privado " +
-            r.resultados[0].ipPrivado + ")";
+            r.ativo.ipPrivado + ")";
     }
 
     if (r.erp.erro) {
         return "não localizado (erro no " + r.erp.sistema + ": " + r.erp.erro + ")";
     }
 
+    if (r.erp.avisos.length) {
+        return "não localizado: consulta inconclusiva para o IP privado " +
+            r.erp.ipPrivado + " no horário informado";
+    }
+
     return "não localizado: nenhuma conexão com o IP privado " +
         r.erp.ipPrivado + " no horário informado";
+}
+
+
+/*
+ * Se o cadastro não respondeu, campo vazio é falha de consulta,
+ * e o documento não pode dizer que o dado não existe.
+ */
+
+function dadosClientePDF(s) {
+
+    var vazio = s.contatoErro ? "erro ao consultar o ERP" : "não informado";
+
+    return linhaPDF("Nome / Razão social", s.nome || vazio) +
+        linhaPDF("CPF/CNPJ", s.cpfCnpj || vazio) +
+        linhaPDF("Endereço de instalação", s.enderecoInstalacao || vazio) +
+        (!s.enderecoInstalacao && s.enderecoCadastral
+            ? linhaPDF("Endereço cadastral", s.enderecoCadastral)
+            : "") +
+        linhaPDF("Telefone", s.telefones.join(" / ") || vazio) +
+        linhaPDF("E-mail", s.emails.join(" / ") || vazio) +
+        linhaPDF("Login de acesso", s.login);
+}
+
+
+/*
+ * O que o operador precisa conferir antes de gerar o PDF.
+ */
+
+function pendencias(o) {
+
+    if (o.erro) return [o.erro];
+
+    var r = o.resposta;
+    var lista = r.avisos.slice();
+
+    if (r.erp) {
+        if (r.erp.erro) lista.push(r.erp.sistema + ": " + r.erp.erro);
+        lista = lista.concat(r.erp.avisos || []);
+        if (r.erp.sessao && r.erp.sessao.contatoErro) {
+            lista.push("Cadastro do cliente não consultado: " + r.erp.sessao.contatoErro);
+        }
+    }
+
+    return lista;
 }
 
 
@@ -788,12 +843,7 @@ function ocorrenciaPDF(o, i) {
 
     if (s) {
         t +=
-            linhaPDF("Nome / Razão social", s.nome) +
-            linhaPDF("CPF/CNPJ", s.cpfCnpj) +
-            linhaPDF("Endereço de instalação", s.enderecoInstalacao || "não informado") +
-            linhaPDF("Telefone", s.telefones.join(" / ") || "não informado") +
-            linhaPDF("E-mail", s.emails.join(" / ") || "não informado") +
-            linhaPDF("Login de acesso", s.login) +
+            dadosClientePDF(s) +
             linhaPDF("Conexão", conexaoPDF(s));
     }
     else {
@@ -821,7 +871,10 @@ function conexaoPDF(s) {
 
 function clientePDF(grupo) {
 
-    var s = grupo[0].o.resposta.erp.sessao;
+    var sessoes = grupo.map(function(g) { return g.o.resposta.erp.sessao; });
+
+    // Se o cadastro falhou em uma ocorrência, usa o de outra.
+    var s = sessoes.find(function(x) { return !x.contatoErro; }) || sessoes[0];
 
     var numeros = grupo.map(function(g) { return g.i + 1; });
 
@@ -846,12 +899,7 @@ function clientePDF(grupo) {
     return '<div class="ocorrencia">' +
         '<h2>' + titulo + '</h2>' +
         '<table>' +
-        linhaPDF("Nome / Razão social", s.nome) +
-        linhaPDF("CPF/CNPJ", s.cpfCnpj) +
-        linhaPDF("Endereço de instalação", s.enderecoInstalacao || "não informado") +
-        linhaPDF("Telefone", s.telefones.join(" / ") || "não informado") +
-        linhaPDF("E-mail", s.emails.join(" / ") || "não informado") +
-        linhaPDF("Login de acesso", s.login) +
+        dadosClientePDF(s) +
         '</table>' +
         '<table class="lista">' +
         '<tr><th>Nº</th><th>IP público e porta</th><th>Data/hora</th><th>Conexão</th></tr>' +
@@ -897,6 +945,19 @@ function blocosPDF() {
 function gerarPDF() {
 
     if (!ultimas.length) return;
+
+    var conferir = [];
+
+    ultimas.forEach(function(o, i) {
+        pendencias(o).forEach(function(texto) {
+            conferir.push("Ocorrência " + (i + 1) + ": " + texto);
+        });
+    });
+
+    if (
+        conferir.length &&
+        !confirm("Confira antes de responder o ofício:\n\n" + conferir.join("\n\n") + "\n\nGerar o PDF mesmo assim?")
+    ) return;
 
     var oficio = prompt("Número do ofício:");
 
@@ -1094,6 +1155,13 @@ async function consultar() {
 }
 
 
+function caixaAvisos(avisos) {
+    return avisos.map(function(a) {
+        return '<div class="aviso"><strong>Atenção:</strong> ' + escapeHTML(a) + '</div>';
+    }).join("");
+}
+
+
 function caixaERP(h) {
 
     if (!h) return "";
@@ -1111,7 +1179,8 @@ function caixaERP(h) {
             escapeHTML(h.ipPrivado) +
             ' aberta no horário solicitado.</strong><br>' +
             'Sessões desse IP no período: ' + h.totalSessoes +
-            '</div>';
+            '</div>' +
+            caixaAvisos(h.avisos);
     }
 
     var s = h.sessao;
@@ -1128,12 +1197,13 @@ function caixaERP(h) {
             : '') +
         'Telefone: <strong>' + escapeHTML(s.telefones.join(" / ") || "não cadastrado") + '</strong><br>' +
         'E-mail: <strong>' + escapeHTML(s.emails.join(" / ") || "não cadastrado") + '</strong><br>' +
-        (s.contatoErro ? '<span style="color:#8e0000">Não foi possível buscar telefone/e-mail: ' + escapeHTML(s.contatoErro) + '</span><br>' : '') +
+        (s.contatoErro ? '<span style="color:#8e0000">Não foi possível buscar o cadastro completo: ' + escapeHTML(s.contatoErro) + '</span><br>' : '') +
         'MAC: <strong>' + escapeHTML(s.mac) + '</strong><br>' +
         'Plano: ' + escapeHTML(s.plano) + ' (' + escapeHTML(s.statusServico) + ')<br>' +
         'Sessão: ' + escapeHTML(formatarData(s.inicio)) + ' até ' +
         escapeHTML(s.fim ? formatarData(s.fim) : "em aberto") +
-        '</div>';
+        '</div>' +
+        caixaAvisos(h.avisos);
 }
 
 
@@ -1169,17 +1239,21 @@ function htmlResultado(r) {
     }
 
 
-    var primeiro =
-        r.resultados[0];
+    var ativo = r.ativo;
 
     var linhas = "";
+
+    var posicaoAtivo =
+        r.resultados.findIndex(function(x) {
+            return ativo && x.timestamp === ativo.timestamp && x.mensagem === ativo.mensagem;
+        });
 
 
     r.resultados.forEach(function(item, index) {
 
         linhas +=
             '<tr class="' +
-            (index === 0 ? "primeiro" : "") +
+            (index === posicaoAtivo ? "primeiro" : "") +
             '">' +
 
             '<td>' +
@@ -1194,6 +1268,7 @@ function htmlResultado(r) {
             item.portaInicio +
             ' - ' +
             item.portaFim +
+            (item.liberacao ? '<br>(liberado)' : '') +
             '</td>' +
 
             '<td class="log">' +
@@ -1232,26 +1307,18 @@ function htmlResultado(r) {
         '</div>' +
 
 
-        '<div class="ok">' +
+        (ativo
+            ? '<div class="ok">' +
+                '<strong>Ocorrência válida mais recente</strong>' +
+                '<br><br>' +
+                'IP privado: <strong>' + escapeHTML(ativo.ipPrivado) + '</strong><br>' +
+                'Bloco: <strong>' + ativo.portaInicio + ' - ' + ativo.portaFim + '</strong><br>' +
+                'Registro: <strong>' + escapeHTML(formatarData(ativo.timestamp)) + '</strong>' +
+                '</div>'
+            : '<div class="aviso"><strong>O bloco já tinha sido liberado no horário solicitado.</strong><br>' +
+                'Veja no histórico quem o usou antes.</div>') +
 
-        '<strong>Ocorrência válida mais recente</strong>' +
-        '<br><br>' +
-
-        'IP privado: <strong>' +
-        escapeHTML(primeiro.ipPrivado) +
-        '</strong><br>' +
-
-        'Bloco: <strong>' +
-        primeiro.portaInicio +
-        ' - ' +
-        primeiro.portaFim +
-        '</strong><br>' +
-
-        'Registro: <strong>' +
-        escapeHTML(formatarData(primeiro.timestamp)) +
-        '</strong>' +
-
-        '</div>' +
+        caixaAvisos(r.avisos) +
 
         caixaERP(r.erp) +
 
@@ -1267,6 +1334,11 @@ function htmlResultado(r) {
         '</strong>: <strong>' +
         r.resultados.length +
         '</strong>' +
+
+        (r.totalLiberacoes
+            ? ''
+            : '<br>Nenhum log de liberação de bloco foi recebido, então não dá para ' +
+                'confirmar se o bloco ainda estava em uso no horário.') +
 
         '</div>' +
 
@@ -1298,7 +1370,7 @@ document.addEventListener(
     "keydown",
     function(e) {
 
-        if (e.key === "Enter" && !e.target.closest(".cadastro")) {
+        if (e.key === "Enter" && e.target.matches("#linhas input")) {
             consultar();
         }
 
@@ -1401,6 +1473,16 @@ function receberJSON(req) {
 
     return new Promise(function(resolve, reject) {
 
+        /*
+         * Um formulário de outro site consegue mandar text/plain
+         * com o login do navegador; application/json, não.
+         */
+
+        if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) {
+            reject(new Error("Envie como application/json."));
+            return;
+        }
+
         var dados = "";
 
         req.on("data", function(chunk) {
@@ -1429,340 +1511,6 @@ function receberJSON(req) {
         });
 
     });
-}
-
-
-/* ============================================================
-   CSV
-   ============================================================ */
-
-function parseCSV(texto) {
-
-    var linhas = [];
-
-    var linha = [];
-    var campo = "";
-    var aspas = false;
-
-
-    for (var i = 0; i < texto.length; i++) {
-
-        var c = texto[i];
-
-
-        if (c === '"') {
-
-            if (
-                aspas &&
-                texto[i + 1] === '"'
-            ) {
-                campo += '"';
-                i++;
-            }
-            else {
-                aspas = !aspas;
-            }
-
-        }
-
-        else if (
-            c === "," &&
-            !aspas
-        ) {
-
-            linha.push(campo);
-            campo = "";
-
-        }
-
-        else if (
-            (c === "\n" || c === "\r") &&
-            !aspas
-        ) {
-
-            if (
-                c === "\r" &&
-                texto[i + 1] === "\n"
-            ) {
-                i++;
-            }
-
-            linha.push(campo);
-            campo = "";
-
-            if (
-                linha.some(function(x) {
-                    return x.length > 0;
-                })
-            ) {
-                linhas.push(linha);
-            }
-
-            linha = [];
-
-        }
-
-        else {
-            campo += c;
-        }
-    }
-
-
-    if (campo.length || linha.length) {
-        linha.push(campo);
-        linhas.push(linha);
-    }
-
-
-    if (linhas.length < 2) {
-        return [];
-    }
-
-
-    var cabecalho =
-        linhas[0].map(function(x) {
-            return x.trim();
-        });
-
-
-    return linhas
-        .slice(1)
-        .map(function(valores) {
-
-            var obj = {};
-
-            cabecalho.forEach(
-                function(nome, index) {
-
-                    obj[nome] =
-                        valores[index] || "";
-
-                }
-            );
-
-            return obj;
-
-        });
-}
-
-
-/* ============================================================
-   EXTRAÇÃO A10
-   ============================================================ */
-
-function extrairDados(registro) {
-
-    var mensagem =
-        registro.message || "";
-
-    var ipPrivado =
-        registro.source_ip || "";
-
-    var portaInicio =
-        Number(registro.port_start);
-
-    var portaFim =
-        Number(registro.port_end);
-
-
-    /*
-     * Exemplo A10:
-     *
-     * 100.92.111.171 ->
-     * 203.0.113.10:42496,43007
-     */
-
-    var regex =
-        /(\d{1,3}(?:\.\d{1,3}){3})\s*->\s*(\d{1,3}(?:\.\d{1,3}){3}):(\d+),(\d+)/;
-
-
-    var match =
-        mensagem.match(regex);
-
-
-    if (match) {
-
-        if (!ipPrivado) {
-            ipPrivado = match[1];
-        }
-
-        if (!Number.isFinite(portaInicio)) {
-            portaInicio = Number(match[3]);
-        }
-
-        if (!Number.isFinite(portaFim)) {
-            portaFim = Number(match[4]);
-        }
-
-    }
-
-
-    if (
-        !Number.isFinite(portaInicio) ||
-        !Number.isFinite(portaFim)
-    ) {
-        return null;
-    }
-
-
-    return {
-        timestamp:
-            registro.timestamp || "",
-
-        ipPrivado:
-            ipPrivado,
-
-        portaInicio:
-            portaInicio,
-
-        portaFim:
-            portaFim,
-
-        mensagem:
-            mensagem
-    };
-}
-
-
-/* ============================================================
-   GRAYLOG
-   ============================================================ */
-
-async function consultarGraylog(
-    g,
-    ip,
-    porta,
-    inicio,
-    fim
-) {
-
-    /*
-     * Não fazemos comparação de porta no Graylog.
-     *
-     * Apenas:
-     *
-     * destination_ip:203.0.113.10
-     *
-     * A comparação do range é feita numericamente aqui.
-     */
-
-    var payload = {
-
-        query_string: {
-            type: "elasticsearch",
-            query_string:
-                "destination_ip:" + ip
-        },
-
-        timerange: {
-            type: "absolute",
-            from: inicio.toISOString(),
-            to: fim.toISOString()
-        }
-    };
-
-
-    var auth =
-        Buffer.from(
-            g.usuario +
-            ":" +
-            g.senha
-        ).toString("base64");
-
-
-    var response =
-        await fetch(
-            g.url +
-            "/api/views/search/messages",
-            {
-                method: "POST",
-
-                headers: {
-                    "Authorization":
-                        "Basic " + auth,
-
-                    "Content-Type":
-                        "application/json",
-
-                    "Accept":
-                        "text/csv",
-
-                    "X-Requested-By":
-                        "CGNAT-Consulta"
-                },
-
-                body:
-                    JSON.stringify(payload)
-            }
-        );
-
-
-    var texto =
-        await response.text();
-
-
-    if (!response.ok) {
-
-        throw new Error(
-            "Graylog HTTP " +
-            response.status +
-            ": " +
-            texto
-        );
-    }
-
-
-    var registros =
-        parseCSV(texto);
-
-    var encontrados = [];
-
-
-    registros.forEach(function(registro) {
-
-        var dados =
-            extrairDados(registro);
-
-        if (!dados) {
-            return;
-        }
-
-
-        /*
-         * Comparação NUMÉRICA.
-         *
-         * Exemplo:
-         *
-         * 42496 <= 42513 <= 43007
-         */
-
-        if (
-            porta >= dados.portaInicio &&
-            porta <= dados.portaFim
-        ) {
-            encontrados.push(dados);
-        }
-
-    });
-
-
-    encontrados.sort(function(a, b) {
-
-        return (
-            new Date(b.timestamp).getTime() -
-            new Date(a.timestamp).getTime()
-        );
-
-    });
-
-
-    return {
-        totalGraylog:
-            registros.length,
-
-        resultados:
-            encontrados
-    };
 }
 
 
@@ -2048,6 +1796,13 @@ const servidor =
                     }
 
 
+                    if (fim > new Date()) {
+                        throw new Error(
+                            "A data/hora está no futuro. Confira o fuso."
+                        );
+                    }
+
+
                     var inicio =
                         new Date(
                             fim.getTime() -
@@ -2076,7 +1831,7 @@ const servidor =
 
 
                     var resultado =
-                        await consultarGraylog(
+                        await graylogAPI.consultar(
                             graylog,
                             ip,
                             porta,
@@ -2106,7 +1861,7 @@ const servidor =
 
                     if (
                         erpEscolhido &&
-                        resultado.resultados.length
+                        resultado.ativo
                     ) {
 
                         try {
@@ -2114,9 +1869,10 @@ const servidor =
                             erp =
                                 await MODULOS[erpEscolhido.tipo].consultar(
                                     erpEscolhido,
-                                    resultado.resultados[0].ipPrivado,
+                                    resultado.ativo.ipPrivado,
                                     fim,
-                                    inicio
+                                    inicio,
+                                    new Date(resultado.ativo.timestamp)
                                 );
 
                             console.log(
@@ -2155,8 +1911,14 @@ const servidor =
                                 fim.toISOString(),
                             totalGraylog:
                                 resultado.totalGraylog,
+                            totalLiberacoes:
+                                resultado.totalLiberacoes,
                             resultados:
                                 resultado.resultados,
+                            ativo:
+                                resultado.ativo,
+                            avisos:
+                                resultado.avisos,
                             erp:
                                 erp &&
                                 Object.assign(erp, { sistema: sistema })

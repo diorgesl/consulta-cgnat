@@ -6,7 +6,7 @@ ENV NODE_ENV=production \
 
 WORKDIR /app
 
-COPY --chown=node:node server.js hubsoft.js sgp.js db.js ./
+COPY --chown=node:node *.js ./
 
 # Banco do cadastro de Graylogs; o volume herda o dono node.
 RUN mkdir -p /app/data && chown node:node /app/data

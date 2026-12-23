@@ -3,10 +3,15 @@
  * (sessão PPPoE aberta no horário) e o contato dele.
  *
  * Interface que outro ERP deve repetir:
- *   consultar(erp, ipPrivado, momento, inicio), onde erp
- *   é a linha da tabela erps (ver db.js)
- *     -> { nome, ipPrivado, totalSessoes, sessao|null }
+ *   consultar(erp, ipPrivado, momento, inicio, alocacao),
+ *   onde erp é a linha da tabela erps (ver db.js)
+ *     -> { nome, ipPrivado, totalSessoes, avisos, sessao|null }
  */
+
+const { escolher } = require("./sessoes");
+
+// Máximo que a API aceita; ela não tem paginação.
+const LIMITE = 50;
 
 /*
  * Token OAuth reaproveitado até expirar. A chave inclui
@@ -68,6 +73,47 @@ async function tokenHubsoft(h) {
 }
 
 
+/*
+ * GET autenticado. Se o token foi recusado antes de expirar,
+ * faz login de novo e repete uma vez.
+ */
+
+async function get(h, caminho) {
+
+    for (var tentativa = 1; ; tentativa++) {
+
+        var response =
+            await fetch(
+                h.url + caminho,
+                {
+                    headers: {
+                        "Authorization": "Bearer " + await tokenHubsoft(h),
+                        "Accept": "application/json"
+                    },
+                    signal: AbortSignal.timeout(20000)
+                }
+            );
+
+        if (response.status === 401) {
+            delete tokens[chave(h)];
+            if (tentativa === 1) continue;
+        }
+
+        var json =
+            await response.json().catch(function() { return null; });
+
+        if (!response.ok || !json) {
+            throw new Error(
+                "Hubsoft HTTP " + response.status + ": " +
+                ((json && json.msg) || "resposta inesperada")
+            );
+        }
+
+        return json;
+    }
+}
+
+
 function dataHubsoft(valor) {
 
     /*
@@ -107,32 +153,15 @@ function diaBrasilia(d) {
 
 async function contatoHubsoft(h, codigoCliente, login) {
 
-    var response =
-        await fetch(
-            h.url +
+    var json =
+        await get(
+            h,
             "/api/v1/integracao/cliente" +
             "?busca=codigo_cliente" +
             "&termo_busca=" + encodeURIComponent(codigoCliente) +
             // Endereços só vêm se pedidos em "relacoes".
-            "&relacoes=endereco_instalacao,endereco_cadastral",
-            {
-                headers: {
-                    "Authorization":
-                        "Bearer " + await tokenHubsoft(h),
-                    "Accept": "application/json"
-                },
-                signal: AbortSignal.timeout(20000)
-            }
+            "&relacoes=endereco_instalacao,endereco_cadastral"
         );
-
-    var json =
-        await response.json().catch(function() { return {}; });
-
-    if (!response.ok) {
-        throw new Error(
-            "HTTP " + response.status + ": " + (json.msg || "")
-        );
-    }
 
     var c =
         (json.clientes || [])[0] || {};
@@ -146,23 +175,25 @@ async function contatoHubsoft(h, codigoCliente, login) {
 
     /*
      * Endereço fica no serviço (endereco_instalacao etc.).
-     * Pega o serviço do login da sessão; se não achar, o primeiro.
+     * Só vale o serviço do login da sessão: o cliente pode ter
+     * outros, em outros endereços.
      */
 
-    var servicos = c.servicos || [];
+    var normal = function(v) { return String(v || "").trim().toLowerCase(); };
 
     var servico =
-        servicos.find(function(sv) {
-            return sv.login === login;
-        }) || servicos[0] || {};
+        (c.servicos || []).find(function(sv) {
+            return normal(sv.login) === normal(login);
+        });
 
     var endereco = function(e) {
         return e && e.completo ? e.completo : null;
     };
 
     return {
-        enderecoInstalacao: endereco(servico.endereco_instalacao),
-        enderecoCadastral: endereco(servico.endereco_cadastral),
+        servicoAchado: Boolean(servico),
+        enderecoInstalacao: endereco(servico && servico.endereco_instalacao),
+        enderecoCadastral: endereco(servico && servico.endereco_cadastral),
         telefones: preenchidos([
             c.telefone_primario,
             c.telefone_secundario,
@@ -176,11 +207,66 @@ async function contatoHubsoft(h, codigoCliente, login) {
 }
 
 
+/*
+ * Sessões do IP iniciadas entre dois dias. Se vier o máximo da
+ * API, divide o período ao meio e busca cada parte.
+ */
+
+async function buscarSessoes(h, ipPrivado, de, ate) {
+
+    var json =
+        await get(
+            h,
+            "/api/v1/integracao/cliente/extrato_conexao" +
+            "?busca=ipv4" +
+            "&termo_busca=" + encodeURIComponent(ipPrivado) +
+            "&data_inicio=" + de +
+            "&data_fim=" + ate +
+            "&limit=" + LIMITE
+        );
+
+    if (!Array.isArray(json.registros)) {
+        throw new Error("Hubsoft: " + (json.msg || "resposta sem a lista de conexões"));
+    }
+
+    var registros = json.registros;
+
+    if (registros.length < LIMITE) {
+        return { registros: registros, completo: true };
+    }
+
+    if (de >= ate) {
+        return { registros: registros, completo: false };
+    }
+
+    var DIA = 24 * 3600 * 1000;
+    var dias = Math.round((Date.parse(ate) - Date.parse(de)) / DIA);
+    var meio = Date.parse(de) + Math.floor(dias / 2) * DIA;
+    var texto = function(ms) { return new Date(ms).toISOString().slice(0, 10); };
+
+    var a = await buscarSessoes(h, ipPrivado, de, texto(meio));
+    var b = await buscarSessoes(h, ipPrivado, texto(meio + DIA), ate);
+
+    // Tira as repetidas entre a busca inteira e as metades.
+    var unicas = new Map();
+
+    registros.concat(a.registros, b.registros).forEach(function(r) {
+        unicas.set(JSON.stringify([r.username, r.callingstationid, r.acctstarttime]), r);
+    });
+
+    return {
+        registros: Array.from(unicas.values()),
+        completo: a.completo && b.completo
+    };
+}
+
+
 async function consultarHubsoft(
     h,
     ipPrivado,
     momento,
-    inicio
+    inicio,
+    alocacao
 ) {
 
     /*
@@ -193,83 +279,49 @@ async function consultarHubsoft(
      * para trás, para pegar sessões longas.
      */
 
-    var url =
-        h.url +
-        "/api/v1/integracao/cliente/extrato_conexao" +
-        "?busca=ipv4" +
-        "&termo_busca=" + encodeURIComponent(ipPrivado) +
-        "&data_inicio=" + diaBrasilia(inicio) +
-        "&data_fim=" + diaBrasilia(momento) +
-        "&limit=50";
+    var busca =
+        await buscarSessoes(h, ipPrivado, diaBrasilia(inicio), diaBrasilia(momento));
 
-    var response =
-        await fetch(
-            url,
-            {
-                headers: {
-                    "Authorization":
-                        "Bearer " + await tokenHubsoft(h),
-                    "Accept": "application/json"
-                },
-                signal: AbortSignal.timeout(20000)
-            }
-        );
+    var registros = busca.registros;
 
-    if (response.status === 401) {
-        delete tokens[chave(h)];
-    }
-
-    var json =
-        await response.json().catch(function() { return {}; });
-
-    if (!response.ok) {
-        throw new Error(
-            "Hubsoft HTTP " +
-            response.status +
-            ": " +
-            (json.msg || "")
-        );
-    }
-
-    var registros =
-        Array.isArray(json.registros)
-            ? json.registros
-            : [];
-
-    var sessoes =
-        registros
-            .map(function(r) {
+    var escolha =
+        escolher(
+            registros.map(function(r) {
                 return {
                     r: r,
+                    login: r.username || "",
                     inicio: dataHubsoft(r.acctstarttime),
                     fim: dataHubsoft(r.acctstoptime)
                 };
-            })
-            .filter(function(s) {
-                return s.inicio;
-            })
-            .sort(function(a, b) {
-                return b.inicio - a.inicio;
-            });
+            }),
+            momento,
+            alocacao
+        );
 
-    /*
-     * A sessão mais recente que começou antes do momento
-     * e ainda não tinha terminado.
-     */
+    var achada = escolha.achada;
+    var avisos = escolha.avisos;
 
-    var achada =
-        sessoes.find(function(s) {
-            return (
-                s.inicio <= momento &&
-                (!s.fim || s.fim >= momento)
-            );
-        });
+    if (!busca.completo) {
+        avisos.push(
+            "O Hubsoft devolveu o máximo de " + LIMITE +
+            " sessões em um único dia; pode faltar alguma."
+        );
+    }
+
+    if (!escolha.haAnterior) {
+        avisos.push(
+            "O Hubsoft só lista sessões iniciadas a partir de " +
+            diaBrasilia(inicio).split("-").reverse().join("/") +
+            ". Uma conexão mais antiga, ainda aberta no horário, não aparece aqui."
+        );
+    }
 
     if (!achada) {
         return {
             nome: h.nome,
             ipPrivado: ipPrivado,
             totalSessoes: registros.length,
+            avisos: avisos,
             sessao: null
         };
     }
@@ -287,6 +339,12 @@ async function consultarHubsoft(
 
     try {
         contato = await contatoHubsoft(h, cliente.codigo_cliente, r.username);
+
+        if (!contato.servicoAchado) {
+            avisos.push(
+                "O login da sessão não está nos serviços atuais do cliente, então o endereço de instalação ficou em branco."
+            );
+        }
     }
     catch (e) {
         console.error("ERRO Hubsoft contato:", e.message);
@@ -297,6 +355,7 @@ async function consultarHubsoft(
         nome: h.nome,
         ipPrivado: ipPrivado,
         totalSessoes: registros.length,
+        avisos: avisos,
         sessao: {
             login: r.username || "",
             mac: r.callingstationid || "",

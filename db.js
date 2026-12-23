@@ -180,12 +180,18 @@ function url(v) {
 
 /*
  * Junta o que veio da página com o registro atual:
- * segredo vazio na edição mantém o valor salvo.
+ * segredo vazio na edição mantém o valor salvo, desde que
+ * a URL seja a mesma. Sem isso, trocar a URL mandaria a
+ * senha salva para outro servidor.
  */
 
 function mesclar(atual, novo, segredos) {
 
     var r = Object.assign({}, atual);
+
+    if (novo.url !== atual.url) {
+        segredos.forEach(function(k) { r[k] = ""; });
+    }
 
     Object.keys(novo).forEach(function(k) {
         if (segredos.indexOf(k) >= 0 && !novo[k]) return;

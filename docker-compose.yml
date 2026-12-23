@@ -8,6 +8,9 @@ services:
       - "9001:8080"
     env_file:
       - .env
+    environment:
+      # Fixa: precisa bater com a porta publicada acima.
+      WEB_PORT: 8080
     volumes:
       - dados:/app/data
 

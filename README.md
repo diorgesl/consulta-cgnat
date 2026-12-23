@@ -20,18 +20,25 @@ uma vez só no PDF, com as ocorrências listadas embaixo.
 
 ## O que o Graylog precisa ter
 
-Os logs de alocação do A10 em um stream que a busca alcance, com:
+Os logs de alocação do A10 em um stream que a busca alcance, com o campo
+`destination_ip` (o IP público, é por ele que a consulta busca).
 
-- `destination_ip`: o IP público (é por ele que a consulta busca);
-- `source_ip`: o IP privado;
-- `port_start` e `port_end`: o bloco de portas.
-
-Se `port_start`/`port_end` não existirem, o bloco é lido da mensagem, no
-formato que o A10 grava:
+O IP privado e o bloco são lidos da mensagem, nos dois formatos do A10:
 
 ```
-100.92.111.171 -> 203.0.113.10:42496,43007
+NAT-TCP-T: 100.92.111.171 -> 203.0.113.10:42496,43007    (porta inicial, porta final)
+NAT-TCP-B: 100.92.111.171 -> 203.0.113.10:42496,512,1    (porta inicial, quantidade, passo)
 ```
+
+Se a mensagem tiver outro formato, valem os campos `source_ip`,
+`port_start` e `port_end`.
+
+Mande também os logs de liberação (`NAT-*-Y` e `NAT-*-X`). Com eles, a
+página sabe quando um bloco deixou de ser usado. Sem eles, ela considera
+a última alocação encontrada e avisa que não pôde confirmar o uso.
+
+Mantenha o A10 e o Graylog com NTP. Alguns minutos de diferença podem
+trocar o cliente quando o bloco ou a sessão muda perto do horário pedido.
 
 A comparação da porta com o bloco é feita na aplicação, não na query do
 Graylog. A busca olha `DIAS_PARA_TRAS` dias para trás a partir do horário
@@ -55,6 +62,21 @@ A página fica em `http://servidor:9001`, com login HTTP Basic
 
 Sem Docker: `node server.js` (Node 22.13 ou mais novo), com as variáveis
 do `.env` no ambiente.
+
+## Avisos no resultado
+
+A página avisa quando a resposta precisa de conferência: sessão antiga
+sem fim registrado, sessão iniciada depois da alocação do bloco, blocos
+diferentes em TCP e UDP ou falha no cadastro do ERP. Esses avisos
+aparecem de novo antes de gerar o PDF.
+
+## Testes
+
+```sh
+node --test
+```
+
+Não precisam de Graylog nem de ERP.
 
 ## Configuração
 
@@ -106,19 +128,22 @@ variáveis podem sair do `.env`.
   interna ou atrás de VPN/proxy com HTTPS.
 - As senhas e tokens do Graylog e dos ERPs ficam em texto puro no SQLite,
   porque são enviados às APIs. Eles nunca voltam para o navegador, mas
-  quem tiver acesso ao volume `dados` consegue lê-los.
+  quem tiver acesso ao volume `dados` consegue lê-los. Ao mudar a URL de
+  um cadastro, a senha precisa ser digitada de novo.
 - A página mostra dados pessoais de clientes. Restrinja quem tem o login.
 
 ## Arquivos
 
 | Arquivo      | O que faz                                              |
 |--------------|--------------------------------------------------------|
-| `server.js`  | Servidor HTTP, página, consulta ao Graylog e PDF       |
+| `server.js`  | Servidor HTTP, página e PDF                            |
+| `graylog.js` | Consulta ao Graylog e leitura dos logs do A10          |
+| `sessoes.js` | Escolha de quem estava com o IP no horário             |
 | `db.js`      | Cadastro de Graylogs e ERPs (SQLite) e migrações       |
 | `hubsoft.js` | Consulta ao Hubsoft                                     |
 | `sgp.js`     | Consulta ao SGP                                         |
 
 Para integrar outro ERP, crie um módulo com
-`consultar(erp, ipPrivado, momento, inicio)` no mesmo formato de retorno
+`consultar(erp, ipPrivado, momento, inicio, alocacao)` no mesmo formato de retorno
 do `hubsoft.js`, registre o tipo em `db.js` (`TIPOS`) e em `server.js`
 (`MODULOS`), e adicione os campos dele no formulário de ERPs.
