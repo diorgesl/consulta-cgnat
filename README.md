@@ -70,6 +70,14 @@ sem fim registrado, sessão iniciada depois da alocação do bloco, blocos
 diferentes em TCP e UDP ou falha no cadastro do ERP. Esses avisos
 aparecem de novo antes de gerar o PDF.
 
+## PDFs
+
+- **PDF completo:** dados do cliente, login e horários de conexão.
+- **PDF só cadastral:** nome, CPF/CNPJ, endereço, telefone e e-mail, sem
+  login, horários de conexão nem IP privado.
+
+Os dois mostram o IP, a porta e o horário pedidos no ofício.
+
 ## Testes
 
 ```sh

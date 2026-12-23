@@ -30,6 +30,12 @@ function escolher(sessoes, momento, alocacao) {
         return Array.from(new Set(lista.map(function(s) { return s.login || "sem login"; }))).join(", ");
     };
 
+    var fimTexto = function(s) {
+        return s.fim
+            ? "sessão encerrada em " + s.fim.toLocaleString("pt-BR", { timeZone: "UTC" }) + " UTC"
+            : "sessão sem fim registrado";
+    };
+
     var outras =
         anteriores.slice(1).filter(function(s) {
             return cobre(s, momento) && !(achada && s.login === achada.login);
@@ -49,9 +55,11 @@ function escolher(sessoes, momento, alocacao) {
 
         if (!naAlocacao.some(function(s) { return s.login === achada.login; })) {
             avisos.push(
-                "A sessão do cliente começou depois da alocação do bloco de portas. Na alocação, o IP estava com " +
-                (naAlocacao.length ? "o login " + logins(naAlocacao) : "uma conexão não encontrada no ERP") +
-                ". Confira antes de responder."
+                "No horário pedido, o IP estava com " + (achada.login || "um cliente sem login") +
+                ". O bloco foi alocado antes, " +
+                (naAlocacao.length
+                    ? "quando o IP estava com " + logins(naAlocacao) + " (" + fimTexto(naAlocacao[0]) + ")."
+                    : "e o ERP não mostra quem estava com o IP naquele momento.")
             );
         }
     }

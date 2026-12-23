@@ -100,12 +100,12 @@ button:disabled {
     background: #999;
 }
 
-#pdf {
+.pdf {
     margin-left: 10px;
     background: #2e7d32;
 }
 
-#pdf:disabled {
+.pdf:disabled {
     background: #999;
 }
 
@@ -299,11 +299,18 @@ td {
 Consultar Graylog
 </button>
 
-<button id="pdf"
-        onclick="gerarPDF()"
+<button class="pdf"
+        onclick="gerarPDF(true)"
         disabled
         title="Faça uma consulta antes de gerar o PDF">
-Gerar PDF
+PDF completo
+</button>
+
+<button class="pdf"
+        onclick="gerarPDF(false)"
+        disabled
+        title="Faça uma consulta antes de gerar o PDF">
+PDF só cadastral
 </button>
 
 <p>
@@ -749,7 +756,12 @@ function horarioInformado(p) {
 }
 
 
-function semCliente(o) {
+/*
+ * PDF completo leva login, conexões e IP privado; o cadastral
+ * leva só os dados do cliente.
+ */
+
+function semCliente(o, completo) {
 
     var r = o.resposta;
 
@@ -768,21 +780,21 @@ function semCliente(o) {
     }
 
     if (!r.erp) {
-        return "não consultado no ERP, Graylog sem ERP vinculado (IP privado " +
-            r.ativo.ipPrivado + ")";
+        return "não consultado no ERP, Graylog sem ERP vinculado" +
+            (completo ? " (IP privado " + r.ativo.ipPrivado + ")" : "");
     }
 
     if (r.erp.erro) {
         return "não localizado (erro no " + r.erp.sistema + ": " + r.erp.erro + ")";
     }
 
+    var ip = completo ? " para o IP privado " + r.erp.ipPrivado : "";
+
     if (r.erp.avisos.length) {
-        return "não localizado: consulta inconclusiva para o IP privado " +
-            r.erp.ipPrivado + " no horário informado";
+        return "não localizado: consulta inconclusiva" + ip + " no horário informado";
     }
 
-    return "não localizado: nenhuma conexão com o IP privado " +
-        r.erp.ipPrivado + " no horário informado";
+    return "não localizado: nenhuma conexão encontrada" + ip + " no horário informado";
 }
 
 
@@ -791,7 +803,7 @@ function semCliente(o) {
  * e o documento não pode dizer que o dado não existe.
  */
 
-function dadosClientePDF(s) {
+function dadosClientePDF(s, completo) {
 
     var vazio = s.contatoErro ? "erro ao consultar o ERP" : "não informado";
 
@@ -803,7 +815,7 @@ function dadosClientePDF(s) {
             : "") +
         linhaPDF("Telefone", s.telefones.join(" / ") || vazio) +
         linhaPDF("E-mail", s.emails.join(" / ") || vazio) +
-        linhaPDF("Login de acesso", s.login);
+        (completo ? linhaPDF("Login de acesso", s.login) : "");
 }
 
 
@@ -830,7 +842,7 @@ function pendencias(o) {
 }
 
 
-function ocorrenciaPDF(o, i) {
+function ocorrenciaPDF(o, i, completo) {
 
     var p = o.pedido;
     var r = o.resposta;
@@ -843,11 +855,11 @@ function ocorrenciaPDF(o, i) {
 
     if (s) {
         t +=
-            dadosClientePDF(s) +
-            linhaPDF("Conexão", conexaoPDF(s));
+            dadosClientePDF(s, completo) +
+            (completo ? linhaPDF("Conexão", conexaoPDF(s)) : "");
     }
     else {
-        t += linhaPDF("Cliente", semCliente(o));
+        t += linhaPDF("Cliente", semCliente(o, completo));
     }
 
     return '<div class="ocorrencia">' +
@@ -869,7 +881,7 @@ function conexaoPDF(s) {
  * a lista de ocorrências embaixo.
  */
 
-function clientePDF(grupo) {
+function clientePDF(grupo, completo) {
 
     var sessoes = grupo.map(function(g) { return g.o.resposta.erp.sessao; });
 
@@ -892,24 +904,25 @@ function clientePDF(grupo) {
                 '<td>' + escapeHTML(formatarData(r.fim)) +
                 (p.fuso !== 0 ? '<br><small>ofício: ' + escapeHTML(horarioInformado(p)) + '</small>' : '') +
                 '</td>' +
-                '<td>' + escapeHTML(conexaoPDF(r.erp.sessao)) + '</td>' +
+                (completo ? '<td>' + escapeHTML(conexaoPDF(r.erp.sessao)) + '</td>' : '') +
                 '</tr>';
         }).join("");
 
     return '<div class="ocorrencia">' +
         '<h2>' + titulo + '</h2>' +
         '<table>' +
-        dadosClientePDF(s) +
+        dadosClientePDF(s, completo) +
         '</table>' +
         '<table class="lista">' +
-        '<tr><th>Nº</th><th>IP público e porta</th><th>Data/hora</th><th>Conexão</th></tr>' +
+        '<tr><th>Nº</th><th>IP público e porta</th><th>Data/hora</th>' +
+        (completo ? '<th>Conexão</th>' : '') + '</tr>' +
         linhas +
         '</table>' +
         '</div>';
 }
 
 
-function blocosPDF() {
+function blocosPDF(completo) {
 
     var grupos = [];
     var porCliente = {};
@@ -937,12 +950,12 @@ function blocosPDF() {
     });
 
     return grupos.map(function(g) {
-        return g.length === 1 ? ocorrenciaPDF(g[0].o, g[0].i) : clientePDF(g);
+        return g.length === 1 ? ocorrenciaPDF(g[0].o, g[0].i, completo) : clientePDF(g, completo);
     }).join("");
 }
 
 
-function gerarPDF() {
+function gerarPDF(completo) {
 
     if (!ultimas.length) return;
 
@@ -973,7 +986,7 @@ function gerarPDF() {
     var html =
         '<!DOCTYPE html><html lang="pt-BR"><head>' +
         '<meta charset="UTF-8">' +
-        '<title>Ofício ' + escapeHTML(oficio) + '</title>' +
+        '<title>Ofício ' + escapeHTML(oficio) + (completo ? ' - completo' : ' - cadastral') + '</title>' +
         '<style>' +
         '@page { size: A4; margin: 18mm; }' +
         'body { font-family: Arial, sans-serif; color: #000; font-size: 11pt; line-height: 1.45; margin: 0; }' +
@@ -990,10 +1003,10 @@ function gerarPDF() {
         '.rodape { margin-top: 8mm; font-size: 9pt; color: #444; }' +
         '</style></head><body>' +
         '<h1>Ofício nº ' + escapeHTML(oficio) + '</h1>' +
-        '<p>Seguem os dados dos clientes referentes ao pedido do ofício nº ' +
+        '<p>Seguem os dados ' + (completo ? '' : 'cadastrais ') + 'dos clientes referentes ao pedido do ofício nº ' +
         escapeHTML(oficio) + '.</p>' +
         '<p>Os horários estão em UTC (GMT-0).</p>' +
-        blocosPDF() +
+        blocosPDF(completo) +
         '<p class="rodape">Documento gerado em ' +
         escapeHTML(formatarData(new Date().toISOString())) +
         '.</p>' +
@@ -1071,10 +1084,10 @@ async function consultar() {
     botao.disabled = true;
     botao.textContent = "Consultando...";
 
-    var pdf =
-        document.getElementById("pdf");
+    var pdfs =
+        document.querySelectorAll(".pdf");
 
-    pdf.disabled = true;
+    pdfs.forEach(function(b) { b.disabled = true; });
 
     ultimas =
         pedidos.map(function(p) {
@@ -1148,8 +1161,10 @@ async function consultar() {
         botao.disabled = false;
         botao.textContent = "Consultar Graylog";
 
-        pdf.disabled = false;
-        pdf.title = "";
+        pdfs.forEach(function(b) {
+            b.disabled = false;
+            b.title = "";
+        });
 
     }
 }

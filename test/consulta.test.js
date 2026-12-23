@@ -112,7 +112,8 @@ test("avisa se o cliente entrou depois da alocação do bloco", function() {
     var antes = { login: "ana", inicio: d("2026-12-01T00:00:00Z"), fim: d("2026-12-04T00:00:00Z") };
     var quando = d("2026-12-05T12:00:00Z");
     var alocacao = d("2026-12-03T00:00:00Z");
-    assert.match(escolher([antes, BIA], quando, alocacao).avisos[0], /login ana/);
+    assert.match(escolher([antes, BIA], quando, alocacao).avisos[0], /com bia\..*com ana \(sessão encerrada em 04\/12\/2026, 00:00:00 UTC\)/);
+    assert.match(escolher([BIA], quando, alocacao).avisos[0], /não mostra quem estava/);
     // O mesmo cliente reconectou: sem aviso.
     assert.deepEqual(escolher([Object.assign({}, antes, { login: "bia" }), BIA], quando, alocacao).avisos, []);
 });
