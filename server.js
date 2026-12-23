@@ -794,11 +794,7 @@ function ocorrenciaPDF(o, i) {
             linhaPDF("Telefone", s.telefones.join(" / ") || "não informado") +
             linhaPDF("E-mail", s.emails.join(" / ") || "não informado") +
             linhaPDF("Login de acesso", s.login) +
-            linhaPDF(
-                "Conexão",
-                formatarData(s.inicio) + " até " +
-                (s.fim ? formatarData(s.fim) : "em aberto")
-            );
+            linhaPDF("Conexão", conexaoPDF(s));
     }
     else {
         t += linhaPDF("Cliente", semCliente(o));
@@ -808,6 +804,93 @@ function ocorrenciaPDF(o, i) {
         '<h2>Ocorrência ' + (i + 1) + '</h2>' +
         '<table>' + t + '</table>' +
         '</div>';
+}
+
+
+function conexaoPDF(s) {
+    return formatarData(s.inicio) + " até " +
+        (s.fim ? formatarData(s.fim) : "em aberto");
+}
+
+
+/*
+ * Várias ocorrências do mesmo cliente (mesmo ERP, login e
+ * CPF/CNPJ) saem num bloco só: dados do cliente uma vez e
+ * a lista de ocorrências embaixo.
+ */
+
+function clientePDF(grupo) {
+
+    var s = grupo[0].o.resposta.erp.sessao;
+
+    var numeros = grupo.map(function(g) { return g.i + 1; });
+
+    var titulo =
+        "Ocorrências " +
+        numeros.slice(0, -1).join(", ") + " e " + numeros[numeros.length - 1];
+
+    var linhas =
+        grupo.map(function(g) {
+            var p = g.o.pedido;
+            var r = g.o.resposta;
+            return '<tr>' +
+                '<td>' + (g.i + 1) + '</td>' +
+                '<td>' + escapeHTML(p.ip + ":" + p.porta) + '</td>' +
+                '<td>' + escapeHTML(formatarData(r.fim)) +
+                (p.fuso !== 0 ? '<br><small>ofício: ' + escapeHTML(horarioInformado(p)) + '</small>' : '') +
+                '</td>' +
+                '<td>' + escapeHTML(conexaoPDF(r.erp.sessao)) + '</td>' +
+                '</tr>';
+        }).join("");
+
+    return '<div class="ocorrencia">' +
+        '<h2>' + titulo + '</h2>' +
+        '<table>' +
+        linhaPDF("Nome / Razão social", s.nome) +
+        linhaPDF("CPF/CNPJ", s.cpfCnpj) +
+        linhaPDF("Endereço de instalação", s.enderecoInstalacao || "não informado") +
+        linhaPDF("Telefone", s.telefones.join(" / ") || "não informado") +
+        linhaPDF("E-mail", s.emails.join(" / ") || "não informado") +
+        linhaPDF("Login de acesso", s.login) +
+        '</table>' +
+        '<table class="lista">' +
+        '<tr><th>Nº</th><th>IP público e porta</th><th>Data/hora</th><th>Conexão</th></tr>' +
+        linhas +
+        '</table>' +
+        '</div>';
+}
+
+
+function blocosPDF() {
+
+    var grupos = [];
+    var porCliente = {};
+
+    ultimas.forEach(function(o, i) {
+
+        var erp = o.resposta && o.resposta.erp;
+        var s = erp && erp.sessao;
+        var item = { o: o, i: i };
+
+        if (!s) {
+            grupos.push([item]);
+            return;
+        }
+
+        var chave = erp.sistema + "|" + erp.nome + "|" + s.login + "|" + s.cpfCnpj;
+
+        if (porCliente[chave]) {
+            porCliente[chave].push(item);
+        }
+        else {
+            porCliente[chave] = [item];
+            grupos.push(porCliente[chave]);
+        }
+    });
+
+    return grupos.map(function(g) {
+        return g.length === 1 ? ocorrenciaPDF(g[0].o, g[0].i) : clientePDF(g);
+    }).join("");
 }
 
 
@@ -839,13 +922,17 @@ function gerarPDF() {
         'table { border-collapse: collapse; width: 100%; }' +
         'td { padding: 0.8mm 0; vertical-align: top; }' +
         'td:first-child { width: 48mm; font-weight: bold; padding-right: 3mm; }' +
+        '.lista { margin-top: 3mm; font-size: 10pt; }' +
+        '.lista th { text-align: left; border-bottom: 1px solid #999; padding: 0.8mm 2mm 0.8mm 0; }' +
+        '.lista td { padding: 0.8mm 2mm 0.8mm 0; border-bottom: 1px solid #ddd; }' +
+        '.lista td:first-child { width: auto; font-weight: normal; }' +
         '.rodape { margin-top: 8mm; font-size: 9pt; color: #444; }' +
         '</style></head><body>' +
         '<h1>Ofício nº ' + escapeHTML(oficio) + '</h1>' +
         '<p>Seguem os dados dos clientes referentes ao pedido do ofício nº ' +
         escapeHTML(oficio) + '.</p>' +
         '<p>Os horários estão em UTC (GMT-0).</p>' +
-        ultimas.map(ocorrenciaPDF).join("") +
+        blocosPDF() +
         '<p class="rodape">Documento gerado em ' +
         escapeHTML(formatarData(new Date().toISOString())) +
         '.</p>' +
