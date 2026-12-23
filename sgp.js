@@ -165,10 +165,26 @@ async function consultarSGP(
         contatoErro = e.message;
     }
 
+    /*
+     * Vem como texto ("(99) 9999-9999") ou objeto, conforme
+     * a versão do SGP ({ contato, nome, cargo }, como em
+     * telefones_cargos). Do objeto, pega o primeiro texto útil.
+     */
+
+    var valor = function(v) {
+        if (v && typeof v === "object") {
+            v = v.contato || v.numero || v.telefone || v.email || v.valor ||
+                Object.values(v).find(function(x) { return typeof x === "string" && x.trim(); });
+        }
+        return v == null ? "" : String(v).trim();
+    };
+
     var semVazios = function(lista) {
-        return (lista || []).filter(function(v, i, a) {
-            return v && String(v).trim() && a.indexOf(v) === i;
-        });
+        return (Array.isArray(lista) ? lista : [])
+            .map(valor)
+            .filter(function(v, i, a) {
+                return v && a.indexOf(v) === i;
+            });
     };
 
     var enderecoCadastro =
