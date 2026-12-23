@@ -1,0 +1,15 @@
+services:
+  cgnat-consulta:
+    build: .
+    image: cgnat-consulta:latest
+    container_name: cgnat-consulta
+    restart: unless-stopped
+    ports:
+      - "9001:8080"
+    env_file:
+      - .env
+    volumes:
+      - dados:/app/data
+
+volumes:
+  dados:
